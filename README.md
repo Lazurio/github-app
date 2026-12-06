@@ -38,7 +38,10 @@ Actions runners: a job of an allowlisted Deployment Repo exchanges its GitHub
 Actions OIDC token for one installation token of a configured purpose, limited
 to one repository and to that purpose's exact permission set, with no secret
 stored in GitHub. Since `0.14.0` a purpose can also name its `callers`, the
-only allowlisted Deployment Repos that may ask for it. See
+only allowlisted Deployment Repos that may ask for it. Since `0.18.0` the one
+exception is a purpose with a `modules` read: one read-only token for an
+Organization root and its Modules that a named Workspace's Team may read, see
+[Reading the root and its Modules](#reading-the-root-and-its-modules-modules-since-0180). See
 [CI runners: GitHub Actions OIDC purposes](#ci-runners-github-actions-oidc-purposes).
 
 Since `0.15.0` the Worker adapter also serves Conglomerate Hosts: a host proves
@@ -177,10 +180,14 @@ GitHub Actions OIDC token + {"purpose": name}
     -> each OIDC token once, at most N tokens of the purpose per workflow run attempt
     -> live GitHub App installation identity and permissions
     -> one-repository installation token with exactly the purpose's permission set
+       (a `modules` purpose: the root and its Modules with a Team read grant)
 ```
 
-It never involves a Workspace, a Team grant or a browser user, and a caller
-never chooses the repository or the permissions: the purpose does.
+It never involves a Workspace credential or a browser user, and a caller
+never chooses the repository or the permissions: the purpose does. Only a
+`modules` purpose (since `0.18.0`) reads a Team's grants, those of the
+Workspace it names, to bound the Modules in its one token; see
+[Reading the root and its Modules](#reading-the-root-and-its-modules-modules-since-0180).
 
 Human entry to T3 Code, Launchpad and module applications is a separate
 GitHub-backed gateway decision. See [ARCHITECTURE.md](./ARCHITECTURE.md).
@@ -1243,8 +1250,10 @@ request of a commit, its reviews, the merger's permission). One purpose with a
   - a repository renamed, moved to another owner or gone:
     `409 module_repository_moved`;
   - no manifest, or a manifest that is not JSON, has no `module_slots`, lists
-    more than 256 slots, repeats a slug or a repository, or names no GitHub
-    repository for an active slot: `409 module_manifest_invalid`;
+    more than 256 slots, has a slot without a slug, or names no GitHub
+    repository for an active slot: `409 module_manifest_invalid`. As in
+    Machines, a repeated slug (a Module and a Guest Module may share one) or
+    repository is no error; the token holds each repository once;
   - more than 100 repositories, the root included: `409 module_scope_too_large`.
     An Organization with more Modules needs another design.
 - **The answer binds the root commit.** Besides `token`, `expires_at`,

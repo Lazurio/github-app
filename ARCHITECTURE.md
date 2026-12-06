@@ -300,11 +300,24 @@ whenever the set contains a write. The token response is the `/v1/token` shape
 plus the permission set. A token outside the requested scope is revoked before
 the refusal.
 
+The one exception (since `0.18.0`) is a purpose with a `modules` read. Its token
+covers the root it names and the Modules of the root's `modules.manifest.json`
+at its default branch head on which the named Workspace's Team holds a live
+`pull` or `triage` grant, at most 100 repositories with the root, with exactly
+`checks`, `contents` and `pull_requests`, each `read`. The manifest alone never
+widens it: the Team grant bounds it, a slot without one or of another owner is
+left out and listed in the answer, and a write grant, a moved repository, a
+malformed manifest or more than 100 repositories refuse the whole request. The
+answer names the root commit it read. Such a purpose names its callers and
+admits only `schedule` without a GitHub Environment
+([README](./README.md#reading-the-root-and-its-modules-modules-since-0180)).
+
 Purposes are configuration so that the next one (for example a read of the
 Permit ledger) is a reviewed policy entry rather than a broker change. The
 code keeps the invariants that make any entry safe: immutable ids, one exact
 branch per rule, the reviewed workflow file, read-only rules for events others
-can start, one repository per token, the installation's accepted permissions
+can start, one repository per token (a `modules` read: the root and its
+Team-granted Modules), the installation's accepted permissions
 as the ceiling, one use per OIDC token and a per-run budget.
 
 `oidc.deployment_repositories` is one allowlist for the whole broker, so a

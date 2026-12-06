@@ -251,8 +251,6 @@ test("the manifest's active slots: planned slots skipped, everything malformed r
     JSON.stringify([]),
     JSON.stringify({ slots: [] }),
     manifest([{ git: { url: "git@github.com:example-org/a.git" } }]),
-    manifest([slot("a", "example-org/a"), slot("a", "example-org/b")]),
-    manifest([slot("a", "example-org/a"), slot("b", "Example-Org/A")]),
     manifest([{ slug: "a", git: { url: "https://gitlab.com/example-org/a" } }]),
     manifest([{ slug: "a" }]),
     manifest(Array.from({ length: 257 }, (_, index) => slot(`m${index}`, `example-org/m${index}`))),
@@ -262,6 +260,28 @@ test("the manifest's active slots: planned slots skipped, everything malformed r
   }
   // A planned slot needs no repository.
   assert.deepEqual(modulesManifestSlots(manifest([{ slug: "later", status: "planned_slot" }])), []);
+  // As in Machines, a repeated slug or repository is no error.
+  assert.equal(
+    modulesManifestSlots(manifest([slot("kb", "example-org/kb"), slot("kb", "other-org/kb"), slot("kb2", "Example-Org/KB")])).length,
+    3,
+  );
+});
+
+test("a Module and a Guest Module with the same slug: the Module is in the token, the Guest listed; a repeated repository once", async () => {
+  const policy = parsePolicy(policyFixture());
+  const github = modulesGithub({
+    manifestText: manifest([
+      slot("knowledgebase", "example-org/dochazka"),
+      slot("knowledgebase", "other-org/knowledgebase"),
+      slot("dochazka-again", "Example-Org/Dochazka"),
+    ]),
+    repositories: MODULES,
+    grants: { "example-org/dochazka": "pull" },
+  });
+  const minted = await github.client.mintModulesToken(policy, ROOT_ID, policy.oidc.purposes[0].modules);
+  assert.deepEqual(tokenIds(github), [ROOT_ID, 5001]);
+  assert.deepEqual(minted.repositories, [{ repository_id: 5001, repository: "example-org/dochazka" }]);
+  assert.deepEqual(minted.excluded, [{ slug: "knowledgebase", repository: "other-org/knowledgebase", reason: "other_owner" }]);
 });
 
 // ------------------------------------------------------------------ mint

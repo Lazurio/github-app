@@ -38,6 +38,17 @@ dependency-light and customer-neutral.
    set (plus `metadata: read`), which the parser checks against the
    installation's accepted permissions; a rule that admits an event other than
    `push` or `workflow_dispatch` must be `read_only` when the set holds a write.
+   **The one exception (since `0.18.0`) is a purpose with a `modules` read:**
+   its token covers the purpose's root repository and the Modules its
+   `modules.manifest.json` lists at the root's default branch head, but only
+   those on which the named Workspace's GitHub Team holds a live `pull` or
+   `triage` grant, at most 100 repositories with the root, with exactly
+   `checks`, `contents` and `pull_requests`, each `read`. A slot without that
+   grant or of another owner is left out and listed; a `push` grant or more, a
+   moved repository, a malformed manifest or more than 100 repositories refuse
+   the whole request. Such a purpose names its `callers` and admits only
+   `schedule` without a GitHub Environment. Owner consent:
+   HumanAndMachine-ai/Machines#1839 (to be recorded before merge).
 5. Workspace credentials, GitHub Actions OIDC tokens and installation tokens
    are never logged, committed, stored in Git configuration or persisted by
    this service. Audit lines carry decisions and verified claims, never a
@@ -86,7 +97,10 @@ dependency-light and customer-neutral.
     Object that never allows anything admission refused; it is the broker's
     only state. Purposes are configuration; a new purpose is a reviewed policy
     entry, never a code path for one Organization. Only the Worker adapter
-    serves the route.
+    serves the route. The route involves no Workspace credential and no Team
+    grant, except that a `modules` purpose (invariant 4) reads its named
+    Workspace's Team grants live to bound its Modules; the caller never
+    presents a Workspace credential.
     A policy that names `callers` needs broker `0.14.0` released and deployed
     first; a `0.13.0` broker refuses that policy as a whole and fails closed
     (the Worker returns `503 configuration_unavailable` on every route; the

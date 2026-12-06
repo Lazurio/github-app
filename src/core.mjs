@@ -321,9 +321,11 @@ const SLOT_GIT_URL = /^(?:git@github\.com:|https:\/\/github\.com\/)([^/\s]+\/[^/
 /**
  * The active slots of a root's `modules.manifest.json`, as Machines reads them (apps-manifest.ts
  * `manifestActiveSlots`): every slot of `module_slots` whose `status` is not `planned_slot`, by its
- * GitHub repository. Refused with `module_manifest_invalid`: no JSON object, no `module_slots`
- * list, more than MODULES_MAX_SLOTS slots, a slot without a slug, a slug or an active slot's
- * repository listed twice, and an active slot whose `git.url` names no GitHub repository.
+ * GitHub repository, in manifest order. Like Machines it refuses no repeated slug or repository: a
+ * Module of the Organization and a Guest Module of another owner may share a slug, and a repository
+ * listed twice widens nothing (the token holds each repository once). Refused with
+ * `module_manifest_invalid`: no JSON object, no `module_slots` list, more than MODULES_MAX_SLOTS
+ * slots, a slot without a slug, and an active slot whose `git.url` names no GitHub repository.
  */
 export function modulesManifestSlots(text) {
   let parsed;
@@ -336,22 +338,15 @@ export function modulesManifestSlots(text) {
     refuseOidc("module_manifest_invalid");
   }
   if (parsed.module_slots.length > MODULES_MAX_SLOTS) refuseOidc("module_manifest_invalid");
-  const slugs = new Set();
-  const repositories = new Set();
   const active = [];
   for (const slot of parsed.module_slots) {
     if (slot === null || typeof slot !== "object" || typeof slot.slug !== "string" || slot.slug === "") {
       refuseOidc("module_manifest_invalid");
     }
-    if (slugs.has(slot.slug)) refuseOidc("module_manifest_invalid");
-    slugs.add(slot.slug);
     if (slot.status === "planned_slot") continue;
     const url = slot.git !== null && typeof slot.git === "object" ? slot.git.url : undefined;
     const coordinate = parseRepositoryCoordinate(typeof url === "string" ? SLOT_GIT_URL.exec(url)?.[1] : undefined);
     if (!coordinate) refuseOidc("module_manifest_invalid");
-    const key = coordinate.full_name.toLowerCase();
-    if (repositories.has(key)) refuseOidc("module_manifest_invalid");
-    repositories.add(key);
     active.push(Object.freeze({ slug: slot.slug, repository: coordinate }));
   }
   return Object.freeze(active);
@@ -1410,9 +1405,12 @@ export function createGithubClient({ appId, signJwt, fetchImpl = fetch, now = ()
         ) {
           refuseOidc("module_repository_moved");
         }
-        if (repository.id === rootId) continue;
+        // The root and a repository already in the token widen nothing when listed again.
+        if (repository.id === rootId || included.some(({ repository_id }) => repository_id === repository.id)) continue;
+        const canonical = parseRepositoryCoordinate(repository.full_name);
+        if (!canonical) refuseOidc("module_repository_moved");
         const grant = await request(
-          `/organizations/${policy.github_owner.id}/team/${workspace.github_team_id}/repos/${encodeURIComponent(coordinate.owner)}/${encodeURIComponent(coordinate.name)}`,
+          `/organizations/${policy.github_owner.id}/team/${workspace.github_team_id}/repos/${encodeURIComponent(canonical.owner)}/${encodeURIComponent(canonical.name)}`,
           { authorization, accept: REPOSITORY_PERMISSIONS_MEDIA_TYPE, tolerateNotFound: true },
         );
         if (grant === undefined) {
@@ -1424,9 +1422,7 @@ export function createGithubClient({ appId, signJwt, fetchImpl = fetch, now = ()
         }
         const role = grantRole(grant?.permissions);
         if (role !== "read" && role !== "triage") refuseOidc("module_grant_not_read");
-        if (!included.some(({ repository_id }) => repository_id === repository.id)) {
-          included.push(Object.freeze({ repository_id: repository.id, repository: repository.full_name }));
-        }
+        included.push(Object.freeze({ repository_id: repository.id, repository: repository.full_name }));
       }
       if (1 + included.length > MODULES_MAX_REPOSITORIES) refuseOidc("module_scope_too_large");
       return Object.freeze({
