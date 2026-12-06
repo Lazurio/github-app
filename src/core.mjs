@@ -177,10 +177,31 @@ function grantAccess(role, workspace, policy, repositoryId) {
  * `metadata: read`; a `members: read`-only probe therefore refuses every private repository.
  */
 const TEAM_PROBE_PERMISSIONS = Object.freeze({ members: "read", metadata: "read" });
+/** The probe of a `modules` token: the root's manifest, the Modules by name and the Team's grants. */
+const MODULES_PROBE_PERMISSIONS = Object.freeze({ contents: "read", members: "read", metadata: "read" });
 /** Custom media type that makes the Team repository check return the repository with its `permissions`. */
 const REPOSITORY_PERMISSIONS_MEDIA_TYPE = "application/vnd.github.v3.repository+json";
 
 export const TEAM_GRANT_MISSING = "team_grant_missing";
+
+/**
+ * The `modules` read of an OIDC purpose (Machines#1550, H2 cut 2, K1: `apps-derived-read`): one
+ * read-only token for the Organization root and the Modules its `modules.manifest.json` lists,
+ * bounded by the live read grants of one Workspace's GitHub Team. Exactly these permissions: the
+ * derived plan reads each Module's metadata and check runs and the root's merge evidence (pull
+ * requests and their reviews); GitHub adds `metadata: read`, which also answers a collaborator's
+ * permission and a branch.
+ */
+export const MODULES_PURPOSE_PERMISSIONS = Object.freeze({ checks: "read", contents: "read", pull_requests: "read" });
+export const MODULES_MANIFEST_PATH = "modules.manifest.json";
+/** Repositories of one `modules` token, the root included. More is refused whole, never cut. */
+export const MODULES_MAX_REPOSITORIES = 100;
+/** The manifest snapshot Machines accepts (apps-manifest.ts APPS_MANIFEST_MAX_MODULES). */
+export const MODULES_MAX_SLOTS = 256;
+const MODULES_MANIFEST_MAX_BYTES = 1024 * 1024;
+const WORKSPACE_ID_PATTERN = /^[a-z0-9][a-z0-9-]{1,62}$/;
+/** Why an active slot is left out of a `modules` token; the answer lists each one, nothing silently. */
+export const MODULES_EXCLUSION_REASONS = Object.freeze(["team_grant_missing", "other_owner"]);
 export const REPOSITORY_DENIED = "repository_denied";
 export const INVALID_REQUEST = "invalid_request";
 
@@ -232,6 +253,10 @@ export const OIDC_REFUSALS = Object.freeze({
   environment_mismatch: 403,
   unsupported_media_type: 415,
   rate_limited: 429,
+  module_manifest_invalid: 409,
+  module_repository_moved: 409,
+  module_grant_not_read: 409,
+  module_scope_too_large: 409,
   token_unavailable: 502,
   jwks_unavailable: 503,
 });
@@ -289,6 +314,47 @@ export function parseRepositoryCoordinate(value) {
     return undefined;
   }
   return Object.freeze({ owner: parts[0], name: parts[1], full_name: `${parts[0]}/${parts[1]}` });
+}
+
+const SLOT_GIT_URL = /^(?:git@github\.com:|https:\/\/github\.com\/)([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/;
+
+/**
+ * The active slots of a root's `modules.manifest.json`, as Machines reads them (apps-manifest.ts
+ * `manifestActiveSlots`): every slot of `module_slots` whose `status` is not `planned_slot`, by its
+ * GitHub repository. Refused with `module_manifest_invalid`: no JSON object, no `module_slots`
+ * list, more than MODULES_MAX_SLOTS slots, a slot without a slug, a slug or an active slot's
+ * repository listed twice, and an active slot whose `git.url` names no GitHub repository.
+ */
+export function modulesManifestSlots(text) {
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    refuseOidc("module_manifest_invalid");
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed) || !Array.isArray(parsed.module_slots)) {
+    refuseOidc("module_manifest_invalid");
+  }
+  if (parsed.module_slots.length > MODULES_MAX_SLOTS) refuseOidc("module_manifest_invalid");
+  const slugs = new Set();
+  const repositories = new Set();
+  const active = [];
+  for (const slot of parsed.module_slots) {
+    if (slot === null || typeof slot !== "object" || typeof slot.slug !== "string" || slot.slug === "") {
+      refuseOidc("module_manifest_invalid");
+    }
+    if (slugs.has(slot.slug)) refuseOidc("module_manifest_invalid");
+    slugs.add(slot.slug);
+    if (slot.status === "planned_slot") continue;
+    const url = slot.git !== null && typeof slot.git === "object" ? slot.git.url : undefined;
+    const coordinate = parseRepositoryCoordinate(typeof url === "string" ? SLOT_GIT_URL.exec(url)?.[1] : undefined);
+    if (!coordinate) refuseOidc("module_manifest_invalid");
+    const key = coordinate.full_name.toLowerCase();
+    if (repositories.has(key)) refuseOidc("module_manifest_invalid");
+    repositories.add(key);
+    active.push(Object.freeze({ slug: slot.slug, repository: coordinate }));
+  }
+  return Object.freeze(active);
 }
 
 /**
@@ -476,7 +542,7 @@ function parseOidcPurpose(purpose, index, installationPermissions, deploymentRep
   const label = `oidc.purposes[${index}]`;
   exactKeys(
     purpose,
-    ["purpose", "repository", "callers", "workflow", "rules", "permissions", "max_grants_per_run"],
+    ["purpose", "repository", "callers", "workflow", "rules", "permissions", "max_grants_per_run", "modules"],
     ["purpose", "repository", "workflow", "rules", "permissions", "max_grants_per_run"],
     label,
   );
@@ -516,15 +582,42 @@ function parseOidcPurpose(purpose, index, installationPermissions, deploymentRep
   if (!Number.isSafeInteger(maxGrants) || maxGrants < 1 || maxGrants > MAX_GRANTS_PER_RUN) {
     fail(`${label}.max_grants_per_run must be an integer from 1 to ${MAX_GRANTS_PER_RUN}`);
   }
+  const modules = purpose.modules === undefined ? undefined : parseModulesRead(purpose, label, repository, callers, permissions, rules);
   return Object.freeze({
     purpose: purpose.purpose,
     repository,
     ...(callers === undefined ? {} : { callers }),
+    ...(modules === undefined ? {} : { modules }),
     workflow: purpose.workflow,
     rules: Object.freeze(rules),
     permissions: Object.freeze({ ...permissions }),
     max_grants_per_run: maxGrants,
   });
+}
+
+/**
+ * A purpose's optional `modules` read (K1): `{"manifest": "modules.manifest.json", "workspace":
+ * "<Workspace id>"}`. Its repository is the root, named by id; only the named callers may ask,
+ * every rule is read-only and admits only the `schedule` event, without a GitHub Environment, and
+ * the permissions are exactly MODULES_PURPOSE_PERMISSIONS. The Workspace must exist in the policy
+ * (checked in parsePolicy); its Team's live `pull`/`triage` grants bound the Modules.
+ */
+function parseModulesRead(purpose, label, repository, callers, permissions, rules) {
+  const modules = purpose.modules;
+  exactKeys(modules, ["manifest", "workspace"], ["manifest", "workspace"], `${label}.modules`);
+  if (modules.manifest !== MODULES_MANIFEST_PATH) fail(`${label}.modules.manifest must be "${MODULES_MANIFEST_PATH}"`);
+  if (typeof modules.workspace !== "string" || !WORKSPACE_ID_PATTERN.test(modules.workspace)) {
+    fail(`${label}.modules.workspace must name a Workspace id`);
+  }
+  if (repository === "caller") fail(`${label}.modules needs the root repository by id, not the caller's`);
+  if (callers === undefined) fail(`${label}.modules needs callers: the Deployment Repos that may ask, by id`);
+  if (canonicalObject(permissions) !== canonicalObject(MODULES_PURPOSE_PERMISSIONS)) {
+    fail(`${label}.modules needs exactly the permissions checks, contents and pull_requests, each read`);
+  }
+  if (rules.some((rule) => rule.environment !== null || rule.events.length !== 1 || rule.events[0] !== "schedule")) {
+    fail(`${label}.modules admits only the schedule event, without a GitHub Environment`);
+  }
+  return Object.freeze({ manifest: MODULES_MANIFEST_PATH, workspace: modules.workspace });
 }
 
 /**
@@ -671,7 +764,7 @@ export function parsePolicy(raw) {
       fail(`policy v3 must not contain \`workspaces[${index}].repository_ids\`; ${V3_MIGRATION}`);
     }
     const id = workspace?.id;
-    if (typeof id !== "string" || !/^[a-z0-9][a-z0-9-]{1,62}$/.test(id)) {
+    if (typeof id !== "string" || !WORKSPACE_ID_PATTERN.test(id)) {
       fail(`workspaces[${index}].id is invalid`);
     }
     const teamId = positiveInteger(workspace?.github_team_id, `workspaces[${index}].github_team_id`);
@@ -714,6 +807,11 @@ export function parsePolicy(raw) {
   }
   if (new Set(workspaces.map(({ credential_file }) => credential_file)).size !== workspaces.length) {
     fail("Workspace credential files must be unique");
+  }
+  for (const purpose of oidc?.purposes ?? []) {
+    if (purpose.modules !== undefined && !workspaces.some(({ id }) => id === purpose.modules.workspace)) {
+      fail(`oidc purpose ${purpose.purpose} names modules.workspace ${purpose.modules.workspace}, which the policy does not declare`);
+    }
   }
 
   return Object.freeze({
@@ -800,6 +898,7 @@ export function admitOidcRequest(policy, claims, purposeName) {
         permissions,
         access: Object.values(permissions).includes("write") ? WRITE_ACCESS : READ_ACCESS,
         max_grants_per_run: purpose.max_grants_per_run,
+        ...(purpose.modules === undefined ? {} : { modules: purpose.modules }),
       });
     }
     if (refusal === undefined || OIDC_RULE_CHECKS.indexOf(ruleRefused) > OIDC_RULE_CHECKS.indexOf(refusal)) {
@@ -1232,6 +1331,149 @@ export function createGithubClient({ appId, signJwt, fetchImpl = fetch, now = ()
   }
 
   /**
+   * Mints the token of a `modules` purpose (K1). Reads, with one revoked probe (`contents: read`,
+   * `members: read`, `metadata: read`):
+   *
+   * 1. the root by its immutable id, inside the policy's Organization, and its default branch's head;
+   * 2. `modules.manifest.json` at exactly that commit, and its active slots;
+   * 3. for each slot of the policy's Organization, its repository by name (it must still be that
+   *    name and owner: a moved or missing repository refuses the whole request with
+   *    `module_repository_moved`) and the live grant of the purpose Workspace's Team on it.
+   *
+   * A `pull` or `triage` grant puts the Module in the token. A slot of another owner (a Guest
+   * Module, which never runs on this Organization's apps host) and a slot without a grant are left
+   * out and listed with their reason (`other_owner`, `team_grant_missing`); a `push` grant or more
+   * (a data repository) refuses the whole request (`module_grant_not_read`). More than
+   * MODULES_MAX_REPOSITORIES repositories, the root included, refuse it whole
+   * (`module_scope_too_large`); no partial token is ever minted. The token is for exactly the root
+   * and the Modules with a read grant, with exactly MODULES_PURPOSE_PERMISSIONS; it is bound to
+   * the root commit it was read at, which the answer names, and the caller must stop when the
+   * root's head moved before it is used.
+   */
+  async function mintModulesToken(policy, rootId, modulesRead) {
+    if (!Number.isSafeInteger(rootId) || rootId <= 0) fail("modules token needs the root repository id");
+    const workspace = policy.workspaces.find(({ id }) => id === modulesRead?.workspace);
+    if (!workspace) fail("modules token needs the policy's Workspace");
+    assertAccepted(policy.installation_permissions, MODULES_PURPOSE_PERMISSIONS, "modules token");
+    const scope = await withProbeToken(policy, MODULES_PROBE_PERMISSIONS, async (authorization) => {
+      await readTeam(policy, workspace, authorization);
+      const root = await request(`/repositories/${rootId}`, { authorization, tolerateNotFound: true });
+      const rootCoordinate = parseRepositoryCoordinate(root?.full_name);
+      if (root === undefined || root?.id !== rootId || root?.owner?.id !== policy.github_owner.id || !rootCoordinate) {
+        fail("the modules root is not a repository of the policy's Organization");
+      }
+      if (typeof root.default_branch !== "string" || root.default_branch === "") fail("the modules root has no default branch");
+      const repositoryPath = `/repos/${encodeURIComponent(rootCoordinate.owner)}/${encodeURIComponent(rootCoordinate.name)}`;
+      const head = await request(`${repositoryPath}/commits/${encodeURIComponent(root.default_branch)}`, { authorization });
+      const commit = head?.sha;
+      if (typeof commit !== "string" || !/^[0-9a-f]{40}$/.test(commit)) fail("the modules root's head is not a commit");
+      const file = await request(`${repositoryPath}/contents/${MODULES_MANIFEST_PATH}?ref=${commit}`, {
+        authorization,
+        tolerateNotFound: true,
+      });
+      if (
+        file === undefined ||
+        file?.type !== "file" ||
+        file?.encoding !== "base64" ||
+        typeof file?.content !== "string" ||
+        !Number.isSafeInteger(file?.size) ||
+        file.size > MODULES_MANIFEST_MAX_BYTES
+      ) {
+        refuseOidc("module_manifest_invalid");
+      }
+      let text;
+      try {
+        text = new TextDecoder("utf-8", { fatal: true }).decode(
+          Uint8Array.from(atob(file.content.replace(/\n/g, "")), (character) => character.charCodeAt(0)),
+        );
+      } catch {
+        refuseOidc("module_manifest_invalid");
+      }
+      const included = [];
+      const excluded = [];
+      for (const slot of modulesManifestSlots(text)) {
+        const coordinate = slot.repository;
+        if (coordinate.owner.toLowerCase() !== policy.github_owner.login.toLowerCase()) {
+          excluded.push(Object.freeze({ slug: slot.slug, repository: coordinate.full_name, reason: "other_owner" }));
+          continue;
+        }
+        const repository = await request(
+          `/repos/${encodeURIComponent(coordinate.owner)}/${encodeURIComponent(coordinate.name)}`,
+          { authorization, tolerateNotFound: true },
+        );
+        if (
+          repository === undefined ||
+          repository?.owner?.id !== policy.github_owner.id ||
+          !Number.isSafeInteger(repository?.id) ||
+          typeof repository?.full_name !== "string" ||
+          repository.full_name.toLowerCase() !== coordinate.full_name.toLowerCase()
+        ) {
+          refuseOidc("module_repository_moved");
+        }
+        if (repository.id === rootId) continue;
+        const grant = await request(
+          `/organizations/${policy.github_owner.id}/team/${workspace.github_team_id}/repos/${encodeURIComponent(coordinate.owner)}/${encodeURIComponent(coordinate.name)}`,
+          { authorization, accept: REPOSITORY_PERMISSIONS_MEDIA_TYPE, tolerateNotFound: true },
+        );
+        if (grant === undefined) {
+          excluded.push(Object.freeze({ slug: slot.slug, repository: repository.full_name, reason: TEAM_GRANT_MISSING }));
+          continue;
+        }
+        if (grant?.id !== repository.id || grant?.owner?.id !== policy.github_owner.id) {
+          refuseOidc("module_repository_moved");
+        }
+        const role = grantRole(grant?.permissions);
+        if (role !== "read" && role !== "triage") refuseOidc("module_grant_not_read");
+        if (!included.some(({ repository_id }) => repository_id === repository.id)) {
+          included.push(Object.freeze({ repository_id: repository.id, repository: repository.full_name }));
+        }
+      }
+      if (1 + included.length > MODULES_MAX_REPOSITORIES) refuseOidc("module_scope_too_large");
+      return Object.freeze({
+        root: Object.freeze({ repository_id: rootId, repository: rootCoordinate.full_name, commit }),
+        included: Object.freeze(included),
+        excluded: Object.freeze(excluded),
+      });
+    });
+    const ids = [rootId, ...scope.included.map(({ repository_id }) => repository_id)];
+    const requested = MODULES_PURPOSE_PERMISSIONS;
+    const result = await request(`/app/installations/${policy.installation_id}/access_tokens`, {
+      method: "POST",
+      body: { repository_ids: ids, permissions: requested },
+    });
+    const expiresAt = Date.parse(result?.expires_at ?? "");
+    const returnedIds = (result?.repositories ?? []).map((repository) => repository?.id);
+    const returnedPermissions = result?.permissions ?? {};
+    if (
+      typeof result?.token !== "string" ||
+      result.token.length < 20 ||
+      !Number.isFinite(expiresAt) ||
+      expiresAt <= now() ||
+      expiresAt > now() + 65 * 60 * 1000 ||
+      returnedIds.length !== ids.length ||
+      [...returnedIds].sort((a, b) => a - b).join(",") !== [...ids].sort((a, b) => a - b).join(",") ||
+      (result.repositories ?? []).some((repository) => repository?.owner?.id !== policy.github_owner.id) ||
+      Object.entries(requested).some(([permission, level]) => returnedPermissions[permission] !== level) ||
+      Object.entries(returnedPermissions).some(
+        ([permission, level]) => requested[permission] !== level && !(permission === "metadata" && level === "read"),
+      )
+    ) {
+      if (typeof result?.token === "string" && /^[!-~]{1,255}$/.test(result.token)) {
+        await request("/installation/token", { method: "DELETE", authorization: `Bearer ${result.token}` }).catch(() => {});
+      }
+      fail("GitHub returned a modules token outside the requested repositories or permissions");
+    }
+    return {
+      token: result.token,
+      expires_at: result.expires_at,
+      root: scope.root,
+      repositories: scope.included,
+      excluded: scope.excluded,
+      permissions: requested,
+    };
+  }
+
+  /**
    * The live admission facts of one Conglomerate Host request, read with one token for exactly the
    * policy's `conglomerate_hosts` repository of the policy's Organization (`contents: read` and
    * `members: read`), revoked before returning:
@@ -1357,6 +1599,7 @@ export function createGithubClient({ appId, signJwt, fetchImpl = fetch, now = ()
     readWorkspaceTeamGrants,
     mintToken,
     mintPurposeToken,
+    mintModulesToken,
     readHostAdmission,
   });
 }
@@ -1495,7 +1738,8 @@ export function createBrokerHandler({ policy, github, credentials, secretMatches
       typeof oidc.guard?.admit !== "function" ||
       typeof oidc.audit !== "function" ||
       typeof oidc.now !== "function" ||
-      typeof github.mintPurposeToken !== "function")
+      typeof github.mintPurposeToken !== "function" ||
+      (policy.oidc.purposes.some(({ modules }) => modules !== undefined) && typeof github.mintModulesToken !== "function"))
   ) {
     fail("OIDC purposes need a verifier, a run guard, an audit sink, a clock and a purpose mint");
   }
@@ -1606,7 +1850,13 @@ export function createBrokerHandler({ policy, github, credentials, secretMatches
           oidcAuditRecord({ at: new Date(oidc.now()).toISOString(), status, code, purpose: purposeName, claims, grant }),
         );
       } catch {
-        // An audit sink failure never changes the decision.
+        // An audit sink failure never changes the decision, but it is never silent either: one
+        // line without any request data, so the Workers Logs show the gap (K1, point 5).
+        try {
+          console.error(`${AUDIT_SCHEMA} audit_failed event=oidc_token status=${status}`);
+        } catch {
+          // Nothing else to report to.
+        }
       }
     };
     const refused = (code) => {
@@ -1647,6 +1897,42 @@ export function createBrokerHandler({ policy, github, credentials, secretMatches
       if (decision === "rate_limited") return refused("rate_limited");
       if (decision !== "admitted") fail("run guard returned an invalid decision");
 
+      if (admitted.modules !== undefined) {
+        const modules = await github.mintModulesToken(policy, admitted.repository_id, admitted.modules);
+        const ids = modules?.repositories?.map(({ repository_id }) => repository_id) ?? [];
+        if (
+          typeof modules?.token !== "string" ||
+          modules.root?.repository_id !== admitted.repository_id ||
+          !parseRepositoryCoordinate(modules.root?.repository) ||
+          !/^[0-9a-f]{40}$/.test(modules.root?.commit ?? "") ||
+          canonicalObject(modules.permissions) !== canonicalObject(admitted.permissions) ||
+          1 + ids.length > MODULES_MAX_REPOSITORIES
+        ) {
+          fail("minted modules token is outside the admitted root, repositories or permission set");
+        }
+        const grant = Object.freeze({
+          repository_id: admitted.repository_id,
+          repository: modules.root.repository,
+          root_commit: modules.root.commit,
+          repository_ids: Object.freeze([admitted.repository_id, ...ids]),
+          excluded: modules.excluded,
+          access: admitted.access,
+          permissions: admitted.permissions,
+          expires_at: modules.expires_at,
+        });
+        audit(200, "granted", grant);
+        return result(200, {
+          token: modules.token,
+          expires_at: modules.expires_at,
+          repository_id: admitted.repository_id,
+          repository: modules.root.repository,
+          root_commit: modules.root.commit,
+          modules: modules.repositories,
+          excluded: modules.excluded,
+          access: admitted.access,
+          permissions: admitted.permissions,
+        });
+      }
       const minted = await github.mintPurposeToken(policy, admitted.repository_id, admitted.permissions);
       const repository = parseRepositoryCoordinate(minted?.repository);
       if (
