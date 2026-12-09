@@ -38,7 +38,10 @@ Actions runners: a job of an allowlisted Deployment Repo exchanges its GitHub
 Actions OIDC token for one installation token of a configured purpose, limited
 to one repository and to that purpose's exact permission set, with no secret
 stored in GitHub. Since `0.14.0` a purpose can also name its `callers`, the
-only allowlisted Deployment Repos that may ask for it. See
+only allowlisted Deployment Repos that may ask for it. Since `0.18.0` the one
+exception is a purpose with a `modules` read: one read-only token for an
+Organization root and its Modules that a named Workspace's Team may read, see
+[Reading the root and its Modules](#reading-the-root-and-its-modules-modules-since-0180). See
 [CI runners: GitHub Actions OIDC purposes](#ci-runners-github-actions-oidc-purposes).
 
 Since `0.15.0` the Worker adapter also serves Conglomerate Hosts: a host proves
@@ -177,10 +180,14 @@ GitHub Actions OIDC token + {"purpose": name}
     -> each OIDC token once, at most N tokens of the purpose per workflow run attempt
     -> live GitHub App installation identity and permissions
     -> one-repository installation token with exactly the purpose's permission set
+       (a `modules` purpose: the root and its Modules with a Team read grant)
 ```
 
-It never involves a Workspace, a Team grant or a browser user, and a caller
-never chooses the repository or the permissions: the purpose does.
+It never involves a Workspace credential or a browser user, and a caller
+never chooses the repository or the permissions: the purpose does. Only a
+`modules` purpose (since `0.18.0`) reads a Team's grants, those of the
+Workspace it names, to bound the Modules in its one token; see
+[Reading the root and its Modules](#reading-the-root-and-its-modules-modules-since-0180).
 
 Human entry to T3 Code, Launchpad and module applications is a separate
 GitHub-backed gateway decision. See [ARCHITECTURE.md](./ARCHITECTURE.md).
@@ -1197,6 +1204,74 @@ jobs is a new attempt with its own budget. A token id is kept until it can no
 longer verify; the whole record deletes itself seven days after its first
 grant. If the Durable Object cannot answer, the request fails closed as
 `502 token_unavailable`.
+
+### Reading the root and its Modules (`modules`, since `0.18.0`)
+
+The scheduled derived plan of an apps host (HumanAndMachine-ai/Machines#1550,
+H2 cut 2) reads the Organization root's `modules.manifest.json`, each Module's
+`lazurio.module.json` and check runs, and the root's merge evidence (the pull
+request of a commit, its reviews, the merger's permission). One purpose with a
+`modules` read gives it one read-only token for exactly that:
+
+```json
+{
+  "purpose": "apps-derived-read",
+  "repository": { "repository_id": 3301 },
+  "callers": [{ "repository_id": 3101, "repository_owner_id": 1001 }],
+  "workflow": ".github/workflows/lazurio-rollout.yml",
+  "rules": [{ "events": ["schedule"], "ref": "refs/heads/main", "environment": null, "read_only": true }],
+  "permissions": { "checks": "read", "contents": "read", "pull_requests": "read" },
+  "max_grants_per_run": 1,
+  "modules": { "manifest": "modules.manifest.json", "workspace": "example-org-apps-01" }
+}
+```
+
+- **Its shape is fixed.** `repository` is the root by id, `callers` names the
+  Deployment Repos that may ask, every rule admits only `schedule` without a
+  GitHub Environment, and `permissions` are exactly `checks`, `contents` and
+  `pull_requests`, each `read`. `modules.workspace` names a Workspace of the
+  policy, whose Team's live grants bound the Modules. The policy refuses
+  anything else.
+- **The manifest alone never widens the token.** On every request the broker
+  reads, with a revoked probe, the root's default branch head and
+  `modules.manifest.json` at exactly that commit. Then, for each active slot
+  (every slot whose `status` is not `planned_slot`), it reads the repository by
+  name and the Workspace Team's live grant on it.
+  - A `pull` or `triage` grant puts the Module in the token.
+  - A slot without a grant (a Module without an app) is left out.
+  - A slot of another owner (a Guest Module, which never runs on this
+    Organization's apps host) is left out.
+
+  The answer lists every left-out slot with its reason in `excluded`
+  (`team_grant_missing`, `other_owner`), so nothing is dropped silently.
+- **A mismatch refuses the whole request, and no partial token is ever
+  minted:**
+  - a `push` grant or more, as on a data repository: `409 module_grant_not_read`;
+  - a repository renamed, moved to another owner or gone:
+    `409 module_repository_moved`;
+  - no manifest, or a manifest that is not JSON, has no `module_slots`, lists
+    more than 256 slots, has a slot without a slug, or names no GitHub
+    repository for an active slot: `409 module_manifest_invalid`. As in
+    Machines, a repeated slug (a Module and a Guest Module may share one) or
+    repository is no error; the token holds each repository once;
+  - more than 100 repositories, the root included: `409 module_scope_too_large`.
+    An Organization with more Modules needs another design.
+- **The answer binds the root commit.** Besides `token`, `expires_at`,
+  `repository_id`, `repository`, `access` and `permissions`, it carries
+  `root_commit` (the head the manifest was read at), `modules` (`[{repository_id,
+  repository}]`) and `excluded` (`[{slug, repository, reason}]`). The caller
+  must stop, or ask again, when the root's head has moved before it uses the
+  token.
+- **The scope is wider than the minimum in two ways.** One token has one
+  permission set, so the root also gets `checks: read` and every Module also
+  gets `pull_requests: read`. Both are reads of metadata in repositories whose
+  contents the token reads anyway. The merger's permission and a branch need
+  only `metadata: read`, which GitHub adds.
+- **Audit.** The audit line of a grant carries the root commit, the exact
+  repository ids and the left-out slots, never the token. When the audit sink
+  fails, the decision stands and the Worker writes one line
+  `lazurio.github_app_broker.audit.v1 audit_failed event=oidc_token status=<n>`
+  without request data.
 
 ### The rollout purposes and their permissions
 
