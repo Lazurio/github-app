@@ -47,12 +47,11 @@ dependency-light and customer-neutral.
    grant or of another owner is left out and listed; a `push` grant or more, a
    moved repository, a malformed manifest or more than 100 repositories refuse
    the whole request. Such a purpose names its `callers` and admits only
-   `schedule` without a GitHub Environment. Owner consent: Matěj Suchánek,
-   2026-12-09 (Control Plane r120, relayed in HumanAndMachine-ai/Machines#1917),
-   verbatim: „Strojová identita GitHubu v Pracovních Prostředích: varianta D,
-   ano, začněte zkouškou.“ (variant D: the Organization's broker for
-   everything an agent does in a Work Environment; approving and merging stay
-   with a person).
+   `schedule` without a GitHub Environment. Owner consent to this
+   exception: requested, not yet recorded (HumanAndMachine-ai/Machines#1917).
+   The Owner's choice of variant D on 2026-12-09 („Strojová identita GitHubu v
+   Pracovních Prostředích: varianta D, ano, začněte zkouškou.“) does not cover
+   these bounds.
 5. Workspace credentials, GitHub Actions OIDC tokens and installation tokens
    are never logged, committed, stored in Git configuration or persisted by
    this service. Audit lines carry decisions and verified claims, never a
