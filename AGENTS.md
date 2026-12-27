@@ -47,7 +47,8 @@ dependency-light and customer-neutral.
    grant or of another owner is left out and listed; a `push` grant or more, a
    moved repository, a malformed manifest or more than 100 repositories refuse
    the whole request. Such a purpose names its `callers` and admits only
-   `schedule` without a GitHub Environment. The Organization Owner consented
+   `schedule` without a GitHub Environment, on a GitHub-hosted runner even
+   where the policy admits another. The Organization Owner consented
    to this exception on 2026-12-27 at 16:27:45Z, verbatim: „Souhlasím, aby
    hodinový klíč jen ke čtení dostávala naplánovaná úloha repozitáře nasazení,
    která běží na stroji GitHubu a plánuje pro server s Aplikacemi. Smí číst

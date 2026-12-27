@@ -1281,7 +1281,8 @@ request of a commit, its reviews, the merger's permission). One purpose with a
 - **The root is not bounded by the Team.** The reviewed policy names it by id;
   the Team's grants bound only the Modules.
 - **Who holds the token.** The Deployment Repo's scheduled job, on a
-  GitHub-hosted runner unless the policy admits another, not the apps server.
+  GitHub-hosted runner, not the apps server. A self-hosted runner is refused
+  (`403 runner_not_allowed`) even when the policy admits one for other purposes.
   Whoever holds a leaked one can read the root and those Modules until it
   expires, at most one hour after it was minted.
 - **Audit.** The audit line of a grant carries the root commit, the exact

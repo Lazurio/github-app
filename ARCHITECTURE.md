@@ -309,7 +309,7 @@ widens it: the Team grant bounds it, a slot without one or of another owner is
 left out and listed in the answer, and a write grant, a moved repository, a
 malformed manifest or more than 100 repositories refuse the whole request. The
 answer names the root commit it read. Such a purpose names its callers and
-admits only `schedule` without a GitHub Environment
+admits only `schedule` without a GitHub Environment, on a GitHub-hosted runner
 ([README](./README.md#reading-the-root-and-its-modules-modules-since-0180)).
 
 Purposes are configuration so that the next one (for example a read of the

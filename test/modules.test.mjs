@@ -230,6 +230,19 @@ test("admission: only the named caller, on schedule of main, without an Environm
   assert.equal(refused({ runner_environment: "self-hosted" }), "runner_not_allowed");
 });
 
+test("admission: a modules purpose refuses a self-hosted runner even when the policy admits one", () => {
+  const raw = policyFixture();
+  raw.oidc.runner_environments = ["github-hosted", "self-hosted"];
+  const { modules, ...plain } = raw.oidc.purposes[0];
+  assert.ok(modules);
+  raw.oidc.purposes.push({ ...plain, purpose: "root-read" });
+  const policy = parsePolicy(raw);
+  const selfHosted = scheduleClaims({ runner_environment: "self-hosted" });
+  assert.throws(() => admitOidcRequest(policy, selfHosted, "apps-derived-read"), { code: "runner_not_allowed" });
+  assert.equal(admitOidcRequest(policy, selfHosted, "root-read").repository_id, ROOT_ID);
+  assert.equal(admitOidcRequest(policy, scheduleClaims(), "apps-derived-read").repository_id, ROOT_ID);
+});
+
 // ------------------------------------------------------------------ manifest
 
 test("the manifest's active slots: planned slots skipped, everything malformed refused", () => {

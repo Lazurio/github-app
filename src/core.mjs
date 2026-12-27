@@ -881,6 +881,8 @@ export function admitOidcRequest(policy, claims, purposeName) {
   }
   if (purpose.repository === "caller" && ownerId !== policy.github_owner.id) refuseOidc("repository_denied");
   if (!oidc.runner_environments.includes(claims.runner_environment)) refuseOidc("runner_not_allowed");
+  // The Owner's consent to a `modules` token names a job on GitHub's machine, whatever the policy admits elsewhere.
+  if (purpose.modules !== undefined && claims.runner_environment !== "github-hosted") refuseOidc("runner_not_allowed");
 
   let refusal;
   for (const rule of purpose.rules) {
