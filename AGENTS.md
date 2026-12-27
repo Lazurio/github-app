@@ -47,11 +47,14 @@ dependency-light and customer-neutral.
    grant or of another owner is left out and listed; a `push` grant or more, a
    moved repository, a malformed manifest or more than 100 repositories refuse
    the whole request. Such a purpose names its `callers` and admits only
-   `schedule` without a GitHub Environment. Owner consent to this
-   exception: requested, not yet recorded (HumanAndMachine-ai/Machines#1917).
-   The Owner's choice of variant D on 2026-12-09 („Strojová identita GitHubu v
-   Pracovních Prostředích: varianta D, ano, začněte zkouškou.“) does not cover
-   these bounds.
+   `schedule` without a GitHub Environment. The Organization Owner consented
+   on 2026-12-27, verbatim: „Souhlasím, aby server s Aplikacemi dostával
+   hodinový klíč jen ke čtení kódu modulů své Organizace, které má provoz
+   Aplikací povolené.“ That sentence names neither the root, nor the `checks`
+   and `pull_requests` reads, nor that the token goes to the Deployment Repo's
+   scheduled job that plans for the apps server, not to the server itself. The
+   README says why the purpose needs each of them; never describe the sentence
+   as naming them.
 5. Workspace credentials, GitHub Actions OIDC tokens and installation tokens
    are never logged, committed, stored in Git configuration or persisted by
    this service. Audit lines carry decisions and verified claims, never a

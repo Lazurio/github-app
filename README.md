@@ -1262,11 +1262,28 @@ request of a commit, its reviews, the merger's permission). One purpose with a
   repository}]`) and `excluded` (`[{slug, repository, reason}]`). The caller
   must stop, or ask again, when the root's head has moved before it uses the
   token.
+- **Why each read is there.** The derived plan calls, with this one token:
+  - `contents` of the root: `modules.manifest.json` at its head, and whether
+    that commit is on the default branch;
+  - `pull_requests` of the root: the pull request that merged the commit, its
+    reviews and its merger. Without them a manifest change nobody reviewed
+    could not be told from a reviewed one;
+  - `contents` of each Module: `lazurio.module.json`, which says whether the
+    Module has an app;
+  - `checks` of each Module: whether its commit is green.
 - **The scope is wider than the minimum in two ways.** One token has one
-  permission set, so the root also gets `checks: read` and every Module also
-  gets `pull_requests: read`. Both are reads of metadata in repositories whose
-  contents the token reads anyway. The merger's permission and a branch need
-  only `metadata: read`, which GitHub adds.
+  permission set, so the root also gets `checks: read` (check runs and their
+  output) and every Module also gets `pull_requests: read` (pull requests with
+  their descriptions, reviews and comments), which nothing here uses. Two
+  tokens, one for the root and one for the Modules, would avoid both. The
+  merger's permission and a branch need only `metadata: read`, which GitHub
+  adds.
+- **The root is not bounded by the Team.** The reviewed policy names it by id;
+  the Team's grants bound only the Modules.
+- **Who holds the token.** The Deployment Repo's scheduled job, on a
+  GitHub-hosted runner unless the policy admits another, not the apps server.
+  Whoever holds a leaked one can read the root and those Modules until it
+  expires, at most one hour after it was minted.
 - **Audit.** The audit line of a grant carries the root commit, the exact
   repository ids and the left-out slots, never the token. When the audit sink
   fails, the decision stands and the Worker writes one line
