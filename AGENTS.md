@@ -48,13 +48,13 @@ dependency-light and customer-neutral.
    moved repository, a malformed manifest or more than 100 repositories refuse
    the whole request. Such a purpose names its `callers` and admits only
    `schedule` without a GitHub Environment. The Organization Owner consented
-   on 2026-12-27, verbatim: „Souhlasím, aby server s Aplikacemi dostával
-   hodinový klíč jen ke čtení kódu modulů své Organizace, které má provoz
-   Aplikací povolené.“ That sentence names neither the root, nor the `checks`
-   and `pull_requests` reads, nor that the token goes to the Deployment Repo's
-   scheduled job that plans for the apps server, not to the server itself. The
-   README says why the purpose needs each of them; never describe the sentence
-   as naming them.
+   to this exception on 2026-12-27 at 16:27:45Z, verbatim: „Souhlasím, aby
+   hodinový klíč jen ke čtení dostávala naplánovaná úloha repozitáře nasazení,
+   která běží na stroji GitHubu a plánuje pro server s Aplikacemi. Smí číst
+   celý kořen Organizace a kód modulů, které má provoz Aplikací povolené,
+   a v kořeni i v těchto modulech také výsledky kontrol a pull requesty včetně
+   popisů, posudků a komentářů.“ Another holder, permission, repository or
+   lifetime needs a new consent.
 5. Workspace credentials, GitHub Actions OIDC tokens and installation tokens
    are never logged, committed, stored in Git configuration or persisted by
    this service. Audit lines carry decisions and verified claims, never a
