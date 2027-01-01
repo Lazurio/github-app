@@ -792,3 +792,136 @@ test("the gh config boundary is read-only and environment sanitation is stable",
   assert.equal(brokered.GH_TOKEN, TOKEN);
   assert.equal(brokered.GH_REPO, "Example/Alpha");
 });
+
+test("asked by id, the client keeps a renamed repository and refuses another one under the old name", async () => {
+  const requests = [];
+  const ask = (body, options = {}) => brokerClientAnswering(body, requests)({
+    repository: "Example/Alpha",
+    environment,
+    ...options,
+  });
+  const result = await ask(validToken(101, "Example/Renamed"), { repositoryId: 101 });
+  assert.deepEqual(requests.map(({ body }) => body), [{ repository_id: 101 }]);
+  assert.equal(result.repository, "Example/Renamed");
+  assert.equal(result.repositoryId, 101);
+  for (const body of [
+    validToken(202, "Example/Alpha"),
+    validToken("101", "Example/Alpha"),
+    { ...validToken(101), repository_id: undefined },
+    validToken(101, "https://github.com/Example/Alpha"),
+    { ...validToken(101), repository: undefined },
+  ]) {
+    await assert.rejects(() => ask(body, { repositoryId: 101 }), /invalid scoped response/, JSON.stringify(body));
+  }
+
+  // By name nothing changes, and the variable of gh never reaches another caller of the client.
+  for (const caller of [environment, { ...environment, LAZURIO_GITHUB_REPOSITORY_ID: "101" }]) {
+    await assert.rejects(
+      () => ask(validToken(101, "Example/Renamed"), { environment: caller }),
+      /invalid scoped response/,
+    );
+    assert.deepEqual(requests.at(-1).body, { repository: "Example/Alpha" });
+  }
+
+  const asked = requests.length;
+  for (const repositoryId of [0, -1, 1.5, "101", null, 2 ** 53]) {
+    await assert.rejects(() => ask(validToken(), { repositoryId }), /repository id is invalid/);
+  }
+  assert.equal(requests.length, asked);
+});
+
+const pinned = { ...environment, GH_REPO: "Example/Alpha", LAZURIO_GITHUB_REPOSITORY_ID: "101" };
+
+test("with a pinned id gh reads that repository by its id, whatever its name is now", async () => {
+  const requests = [];
+  let child;
+  const args = ["api", "--method", "GET", "-H", "Accept: application/vnd.github+json", "repositories/101"];
+  const exitCode = await runBrokeredGh({
+    args,
+    environment: pinned,
+    readOrigin: () => null,
+    requestToken: brokerClientAnswering(validToken(101, "Example/Renamed"), requests),
+    assertConfigDirectory: () => {},
+    runRealGh: (childArgs, childEnvironment) => {
+      child = { args: childArgs, environment: childEnvironment };
+      return 0;
+    },
+  });
+  assert.equal(exitCode, 0);
+  assert.deepEqual(requests.map(({ body }) => body), [{ repository_id: 101 }]);
+  assert.deepEqual(child.args, args);
+  assert.equal(child.environment.GH_REPO, "Example/Renamed");
+  assert.equal(child.environment.GH_TOKEN, TOKEN);
+  assert.equal(child.environment.LAZURIO_GITHUB_REPOSITORY_ID, undefined);
+  assert.equal(
+    uncredentialedGhEnvironment(pinned).LAZURIO_GITHUB_REPOSITORY_ID,
+    undefined,
+  );
+});
+
+test("with a pinned id every command that names a repository another way is refused before a token is asked for", async () => {
+  const refused = async (args, environmentWithId = pinned) => {
+    await assert.rejects(
+      () => runBrokeredGh({
+        args,
+        environment: environmentWithId,
+        readOrigin: () => null,
+        requestToken: async () => assert.fail("no token"),
+        assertConfigDirectory: () => {},
+        runRealGh: () => assert.fail("no gh"),
+      }),
+      /by its id|repository id is invalid/,
+      args.join(" "),
+    );
+  };
+  for (const args of [
+    ["pr", "list"],
+    ["pr", "list", "--repo", "Example/Alpha"],
+    ["pr", "list", "-R", "Example/Alpha"],
+    ["pr", "list", "--repo=Example/Renamed"],
+    ["pr", "view", "https://github.com/Example/Alpha/pull/1"],
+    ["api", "repos/Example/Alpha"],
+    ["api", "repos/{owner}/{repo}"],
+    ["api", "graphql", "-f", "query={viewer{login}}"],
+    ["api"],
+    ["api", "repositories/202"],
+    ["api", "repositories/1010"],
+    ["api", "/repositories/101"],
+    ["api", "repositories/101/pulls"],
+    ["api", "repositories/101", "repos/Example/Alpha"],
+    ["api", "repositories/101", "repositories/101"],
+    ["api", "repositories/101", "--repo", "Example/Alpha"],
+    ["api", "repositories/101", "-X", "PATCH"],
+    ["api", "repositories/101", "--method"],
+    ["api", "repositories/101", "--method=DELETE"],
+    ["api", "repositories/101", "-f", "name=other"],
+  ]) await refused(args);
+  for (const value of ["", "0", "-1", "1.5", "0101", " 101", "101 ", "1e3", "Example/Alpha", "9999999999999999"]) {
+    await refused(["api", "repositories/101"], { ...pinned, LAZURIO_GITHUB_REPOSITORY_ID: value });
+  }
+});
+
+test("a pinned id the broker refuses is never retried by name", async () => {
+  const bodies = [];
+  await assert.rejects(
+    () => runBrokeredGh({
+      args: ["api", "repositories/101"],
+      environment: pinned,
+      readOrigin: () => null,
+      requestToken: (options) => requestGitHubAppToken({
+        ...options,
+        readFile: () => "workspace-credential-with-at-least-32-bytes",
+        exists: () => false,
+        fetchImpl: async (_url, init) => {
+          bodies.push(JSON.parse(init.body));
+          return response({}, { ok: false });
+        },
+        now: () => NOW,
+      }),
+      assertConfigDirectory: () => {},
+      runRealGh: () => assert.fail("no gh"),
+    }),
+    /refused the request/,
+  );
+  assert.deepEqual(bodies, [{ repository_id: 101 }]);
+});

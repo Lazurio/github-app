@@ -40,8 +40,45 @@ const STRIPPED_ENVIRONMENT = Object.freeze([
   "http_proxy",
 ]);
 
+/** Optional: the immutable id of the one repository this gh may read. */
+export const REPOSITORY_ID_VARIABLE = "LAZURIO_GITHUB_REPOSITORY_ID";
+const PINNED_VALUE_FLAGS = new Set(["-H", "--header", "-X", "--method", "-q", "--jq"]);
+
 function fail(message) {
   throw new Error(message);
+}
+
+/** The pinned repository id of the environment, or undefined when none is set. */
+export function pinnedRepositoryId(environment) {
+  const value = environment[REPOSITORY_ID_VARIABLE];
+  if (value === undefined) return undefined;
+  const id = /^[1-9][0-9]{0,15}$/.test(value) ? Number(value) : Number.NaN;
+  if (!Number.isSafeInteger(id)) fail("GitHub repository id is invalid");
+  return id;
+}
+
+/**
+ * With a pinned id gh does exactly one thing: it reads `repositories/<that id>`. Every other way to
+ * say which repository a command means (--repo, -R, `repos/<name>`, a URL, GraphQL) says it by a
+ * name, and after a rename that name may be another repository's. So nothing is rewritten or
+ * guessed: any other command is refused before a token is asked for.
+ */
+export function assertPinnedCommand(args, repositoryId) {
+  let endpoints = 0;
+  let valid = args[0] === "api";
+  for (let index = 1; valid && index < args.length; index += 1) {
+    if (PINNED_VALUE_FLAGS.has(args[index])) {
+      const value = args[index + 1];
+      valid = value !== undefined && (!["-X", "--method"].includes(args[index]) || value === "GET");
+      index += 1;
+    } else {
+      valid = args[index] === `repositories/${repositoryId}`;
+      endpoints += 1;
+    }
+  }
+  if (!valid || endpoints !== 1) {
+    fail("with a pinned repository id gh only reads that repository by its id");
+  }
 }
 
 function exactArgs(actual, expected) {
@@ -158,11 +195,13 @@ function sanitizedEnvironment(environment) {
 export function uncredentialedGhEnvironment(environment = process.env) {
   const result = sanitizedEnvironment(environment);
   delete result.GH_REPO;
+  delete result[REPOSITORY_ID_VARIABLE];
   return result;
 }
 
 export function brokeredGhEnvironment(environment, token, repository) {
   const result = sanitizedEnvironment(environment);
+  delete result[REPOSITORY_ID_VARIABLE];
   result.GH_TOKEN = token;
   result.GH_REPO = repository;
   return result;
@@ -253,13 +292,21 @@ export async function runBrokeredGh({
   }
 
   assertConfigDirectory();
+  const repositoryId = pinnedRepositoryId(environment);
+  if (repositoryId !== undefined) assertPinnedCommand(args, repositoryId);
   const repository = resolveGhRepository({ args, environment, readOrigin });
-  const credential = await requestToken({ repository, environment });
+  const credential = await requestToken({
+    repository,
+    environment,
+    ...(repositoryId === undefined ? {} : { repositoryId }),
+  });
   // The adapter refuses nothing up front by access tier: official gh runs and GitHub decides.
   // A failed read-tier command adds one conditional notice after official gh's own error: the
   // adapter cannot tell a refused change from a bad argument or an outage, so it never claims which.
-  const exitCode = runRealGh(args, brokeredGhEnvironment(environment, credential.token, repository));
-  if (exitCode !== 0 && credential.access === "read") writeStderr(readAccessNotice(repository));
+  // Asked by id, gh works under the name GitHub returned, never under the one the caller remembered.
+  const current = repositoryId === undefined ? repository : credential.repository;
+  const exitCode = runRealGh(args, brokeredGhEnvironment(environment, credential.token, current));
+  if (exitCode !== 0 && credential.access === "read") writeStderr(readAccessNotice(current));
   return exitCode;
 }
 
