@@ -135,26 +135,16 @@ async function postToBroker(path, body, { environment, readFile, exists, fetchIm
   }
 }
 
-/** Optional: the immutable id of the repository a caller means. Its name is then only a label. */
-export const REPOSITORY_ID_VARIABLE = "LAZURIO_GITHUB_REPOSITORY_ID";
-
-/** The pinned repository id of the environment, or undefined when none is set. */
-export function pinnedRepositoryId(environment) {
-  const value = environment[REPOSITORY_ID_VARIABLE];
-  if (value === undefined) return undefined;
-  const id = /^[1-9][0-9]{0,15}$/.test(value) ? Number(value) : Number.NaN;
-  if (!Number.isSafeInteger(id)) fail("GitHub repository id is invalid");
-  return id;
-}
-
 /**
  * One repository's token. By default the caller names the repository and the answer must carry that
- * name. With LAZURIO_GITHUB_REPOSITORY_ID the broker is asked by id and the answer must carry that
+ * name. With `repositoryId` the broker is asked by the immutable id and the answer must carry that
  * id, so a repository renamed on GitHub is still the same one and a new repository under its old
- * name never is; `repository` in the result is then the name GitHub returned.
+ * name never is; `repository` in the result is then the name GitHub returned. Only a caller that
+ * uses that returned name, or no name at all, may ask by id.
  */
 export async function requestGitHubAppToken({
   repository,
+  repositoryId,
   environment = process.env,
   readFile = fs.readFileSync,
   exists = fs.existsSync,
@@ -164,10 +154,12 @@ export async function requestGitHubAppToken({
 }) {
   // The broker decides the scope from the live GitHub Team grant; the client holds no allowlist.
   const coordinate = normalizeRepository(repository);
-  const pinnedId = pinnedRepositoryId(environment);
+  if (repositoryId !== undefined && (!Number.isSafeInteger(repositoryId) || repositoryId <= 0)) {
+    fail("GitHub repository id is invalid");
+  }
   const { result } = await postToBroker(
     "/v1/token",
-    pinnedId === undefined ? { repository: coordinate } : { repository_id: pinnedId },
+    repositoryId === undefined ? { repository: coordinate } : { repository_id: repositoryId },
     { environment, readFile, exists, fetchImpl, timeoutMs },
   );
   const expiresAt = Date.parse(result?.expires_at ?? "");
@@ -185,9 +177,9 @@ export async function requestGitHubAppToken({
     result.token.length < 20 ||
     returnedRepository === undefined ||
     returnedRepository !== result.repository ||
-    (pinnedId === undefined
+    (repositoryId === undefined
       ? repositoryIdentityKey(returnedRepository) !== repositoryIdentityKey(coordinate)
-      : result.repository_id !== pinnedId) ||
+      : result.repository_id !== repositoryId) ||
     !Number.isSafeInteger(result?.repository_id) ||
     result.repository_id <= 0 ||
     !Number.isFinite(expiresAt) ||
