@@ -4,7 +4,9 @@ import fs from "node:fs";
 import { spawnSync } from "node:child_process";
 
 import {
+  REPOSITORY_ID_VARIABLE,
   normalizeRepository,
+  pinnedRepositoryId,
   repositoryIdentityKey,
   requestGitHubAppToken,
   requestWorkspaceProof,
@@ -158,11 +160,13 @@ function sanitizedEnvironment(environment) {
 export function uncredentialedGhEnvironment(environment = process.env) {
   const result = sanitizedEnvironment(environment);
   delete result.GH_REPO;
+  delete result[REPOSITORY_ID_VARIABLE];
   return result;
 }
 
 export function brokeredGhEnvironment(environment, token, repository) {
   const result = sanitizedEnvironment(environment);
+  delete result[REPOSITORY_ID_VARIABLE];
   result.GH_TOKEN = token;
   result.GH_REPO = repository;
   return result;
@@ -258,8 +262,10 @@ export async function runBrokeredGh({
   // The adapter refuses nothing up front by access tier: official gh runs and GitHub decides.
   // A failed read-tier command adds one conditional notice after official gh's own error: the
   // adapter cannot tell a refused change from a bad argument or an outage, so it never claims which.
-  const exitCode = runRealGh(args, brokeredGhEnvironment(environment, credential.token, repository));
-  if (exitCode !== 0 && credential.access === "read") writeStderr(readAccessNotice(repository));
+  // Asked by id, gh works under the name GitHub returned, never under the one the caller remembered.
+  const current = pinnedRepositoryId(environment) === undefined ? repository : credential.repository;
+  const exitCode = runRealGh(args, brokeredGhEnvironment(environment, credential.token, current));
+  if (exitCode !== 0 && credential.access === "read") writeStderr(readAccessNotice(current));
   return exitCode;
 }
 

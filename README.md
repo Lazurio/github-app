@@ -661,10 +661,17 @@ Content-Type: application/json
 {"repository_id": 2345}
 ```
 
-The name form is what the adapter sends. The id form keeps already deployed
-`0.9.0` adapters working during rollout and costs one extra GitHub read. A
+The name form is what the adapter sends by default. The id form keeps already
+deployed `0.9.0` adapters working during rollout and costs one extra GitHub read. A
 body with both keys, neither, any other key, a non-positive or non-integer id,
 or a name that is not exactly `Owner/name` is refused with `400`.
+
+Since `0.19.0` the adapter sends the id form when its environment carries
+`LAZURIO_GITHUB_REPOSITORY_ID`. The answer must then carry exactly that id and
+may carry another name, so a repository renamed on GitHub keeps working and a
+new repository under its old name is refused. `gh` runs under the name GitHub
+returned. A refused id is never asked again by name. Without the variable
+nothing changes: the answer must carry the requested name.
 
 The response contains the installation token, GitHub's expiry timestamp, the
 immutable `repository_id`, the canonical `repository` full name GitHub

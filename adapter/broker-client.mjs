@@ -135,6 +135,24 @@ async function postToBroker(path, body, { environment, readFile, exists, fetchIm
   }
 }
 
+/** Optional: the immutable id of the repository a caller means. Its name is then only a label. */
+export const REPOSITORY_ID_VARIABLE = "LAZURIO_GITHUB_REPOSITORY_ID";
+
+/** The pinned repository id of the environment, or undefined when none is set. */
+export function pinnedRepositoryId(environment) {
+  const value = environment[REPOSITORY_ID_VARIABLE];
+  if (value === undefined) return undefined;
+  const id = /^[1-9][0-9]{0,15}$/.test(value) ? Number(value) : Number.NaN;
+  if (!Number.isSafeInteger(id)) fail("GitHub repository id is invalid");
+  return id;
+}
+
+/**
+ * One repository's token. By default the caller names the repository and the answer must carry that
+ * name. With LAZURIO_GITHUB_REPOSITORY_ID the broker is asked by id and the answer must carry that
+ * id, so a repository renamed on GitHub is still the same one and a new repository under its old
+ * name never is; `repository` in the result is then the name GitHub returned.
+ */
 export async function requestGitHubAppToken({
   repository,
   environment = process.env,
@@ -146,9 +164,10 @@ export async function requestGitHubAppToken({
 }) {
   // The broker decides the scope from the live GitHub Team grant; the client holds no allowlist.
   const coordinate = normalizeRepository(repository);
+  const pinnedId = pinnedRepositoryId(environment);
   const { result } = await postToBroker(
     "/v1/token",
-    { repository: coordinate },
+    pinnedId === undefined ? { repository: coordinate } : { repository_id: pinnedId },
     { environment, readFile, exists, fetchImpl, timeoutMs },
   );
   const expiresAt = Date.parse(result?.expires_at ?? "");
@@ -166,7 +185,9 @@ export async function requestGitHubAppToken({
     result.token.length < 20 ||
     returnedRepository === undefined ||
     returnedRepository !== result.repository ||
-    repositoryIdentityKey(returnedRepository) !== repositoryIdentityKey(coordinate) ||
+    (pinnedId === undefined
+      ? repositoryIdentityKey(returnedRepository) !== repositoryIdentityKey(coordinate)
+      : result.repository_id !== pinnedId) ||
     !Number.isSafeInteger(result?.repository_id) ||
     result.repository_id <= 0 ||
     !Number.isFinite(expiresAt) ||
