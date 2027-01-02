@@ -859,6 +859,31 @@ test("with a pinned id gh reads that repository by its id, whatever its name is 
   );
 });
 
+test("with a pinned id gh reads paths below that repository by its id", async () => {
+  for (const endpoint of [
+    "repositories/101/git/matching-refs/heads/main",
+    "repositories/101/git/matching-refs/heads/release/1.x..y",
+    "repositories/101/git/matching-refs/tags/v1.0.0%2B1",
+    "repositories/101/commits/0123456789abcdef0123456789abcdef01234567/check-runs?filter=latest&per_page=100",
+  ]) {
+    const requests = [];
+    let child;
+    assert.equal(await runBrokeredGh({
+      args: ["api", "--method", "GET", endpoint],
+      environment: pinned,
+      readOrigin: () => null,
+      requestToken: brokerClientAnswering(validToken(101, "Example/Renamed"), requests),
+      assertConfigDirectory: () => {},
+      runRealGh: (args) => {
+        child = args;
+        return 0;
+      },
+    }), 0, endpoint);
+    assert.deepEqual(requests.map(({ body }) => body), [{ repository_id: 101 }]);
+    assert.deepEqual(child, ["api", "--method", "GET", endpoint]);
+  }
+});
+
 test("with a pinned id every command that names a repository another way is refused before a token is asked for", async () => {
   const refused = async (args, environmentWithId = pinned) => {
     await assert.rejects(
@@ -870,7 +895,7 @@ test("with a pinned id every command that names a repository another way is refu
         assertConfigDirectory: () => {},
         runRealGh: () => assert.fail("no gh"),
       }),
-      /by its id|repository id is invalid/,
+      /by its id|repository id is invalid|is disabled in a hosted/,
       args.join(" "),
     );
   };
@@ -887,7 +912,22 @@ test("with a pinned id every command that names a repository another way is refu
     ["api", "repositories/202"],
     ["api", "repositories/1010"],
     ["api", "/repositories/101"],
-    ["api", "repositories/101/pulls"],
+    ["api", "repositories/101/"],
+    ["api", "repositories/101//commits"],
+    ["api", "repositories/101/../202"],
+    ["api", "repositories/101/./../202/commits"],
+    ["api", "repositories/101/%2e%2e/202"],
+    ["api", "repositories/101/.%2E/202"],
+    ["api", "repositories/101/a%2f..%2f..%2f202"],
+    ["api", "repositories/101/a%5c..%5c202"],
+    ["api", "repositories/101/branches/{branch}"],
+    ["api", "repositories/101?a=b"],
+    ["api", "repositories/101/commits#x"],
+    ["api", "repositories/101/commits?a=b/../202"],
+    ["api", "repositories/101/commits", "-X", "POST"],
+    ["api", "repositories/101/commits", "repositories/101/pulls"],
+    ["api", "repositories/202/commits"],
+    ["api", "https://api.github.com/repositories/101/commits"],
     ["api", "repositories/101", "repos/Example/Alpha"],
     ["api", "repositories/101", "repositories/101"],
     ["api", "repositories/101", "--repo", "Example/Alpha"],

@@ -58,7 +58,22 @@ export function pinnedRepositoryId(environment) {
 }
 
 /**
- * With a pinned id gh does exactly one thing: it reads `repositories/<that id>`. Every other way to
+ * `repositories/<id>` or a path below it, which GitHub answers by the id alone. Only plain path
+ * segments and a query: no dot segment, plain or encoded, that could lead out of the repository, and
+ * no brace, which gh would fill in with a name.
+ */
+function pinnedEndpoint(value, repositoryId) {
+  const prefix = `repositories/${repositoryId}`;
+  if (value === prefix) return true;
+  if (!value.startsWith(`${prefix}/`)) return false;
+  const match = /^((?:\/[A-Za-z0-9._~%-]+)+)(?:\?[A-Za-z0-9._~%=&-]*)?$/.exec(value.slice(prefix.length));
+  return match !== null &&
+    !/%(?:2e|2f|5c)/i.test(match[1]) &&
+    !match[1].split("/").some((segment) => segment === "." || segment === "..");
+}
+
+/**
+ * With a pinned id gh only reads `repositories/<that id>` and paths below it. Every other way to
  * say which repository a command means (--repo, -R, `repos/<name>`, a URL, GraphQL) says it by a
  * name, and after a rename that name may be another repository's. So nothing is rewritten or
  * guessed: any other command is refused before a token is asked for.
@@ -72,7 +87,7 @@ export function assertPinnedCommand(args, repositoryId) {
       valid = value !== undefined && (!["-X", "--method"].includes(args[index]) || value === "GET");
       index += 1;
     } else {
-      valid = args[index] === `repositories/${repositoryId}`;
+      valid = pinnedEndpoint(args[index], repositoryId);
       endpoints += 1;
     }
   }
